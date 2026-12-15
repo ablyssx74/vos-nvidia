@@ -1,0 +1,175 @@
+#!/bin/sh
+# NVIDIA driver setup for Vitruvian: installs or removes Debian's NVIDIA driver with the open kernel modules.
+#   vos-nvidia           asks what to do (run in a Terminal)
+#   vos-nvidia check     only says whether this computer can use it, changes nothing
+#   sudo vos-nvidia install | remove
+self=$(readlink -f "$0")
+# (a folder to take /sys, /etc/os-release and the state from instead: for testing. sudo does not pass it on.)
+R=${VOS_NVIDIA_ROOT:-}
+state=$R/var/lib/vos-nvidia
+modprobe=/etc/modprobe.d/vos-nvidia.conf
+modules=/etc/initramfs-tools/modules
+
+installed_pkg() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | grep -q '^.i'; }
+# (also packages apt left half way)
+list() { dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' | awk 'substr($1, 2, 1) !~ /[nc]/ {print $2}' | sort; }
+problem() { echo "  NO   $1"; blocked=1; }
+fine() { echo "  ok   $1"; }
+
+# whether the driver here was installed by this tool (ours), some other way (other) or not at all (none)
+driver() {
+	if [ -f "$state/before" ]; then echo ours
+	elif installed_pkg nvidia-open-kernel-dkms || installed_pkg nvidia-kernel-dkms; then echo other
+	else echo none; fi
+}
+
+check() {
+	blocked=
+	if grep -q '^VERSION_CODENAME=trixie' "$R/etc/os-release" 2>/dev/null && installed_pkg vos; then
+		fine "Vitruvian on Debian 13"
+	else
+		problem "this is not Vitruvian on Debian 13, the only system this was made for"
+	fi
+
+	card=
+	for d in "$R"/sys/bus/pci/devices/*; do
+		[ "$(cat "$d/vendor" 2>/dev/null)" = 0x10de ] || continue
+		case $(cat "$d/class" 2>/dev/null) in 0x03*) card=$(cat "$d/device") ;; esac
+	done
+	# Turing (GTX 16, RTX 20) up to Ada (RTX 40): older cards have no open modules, newer ones need a newer driver
+	if [ -z "$card" ]; then
+		problem "no NVIDIA graphics card found"
+	elif [ $((card)) -lt $((0x1e00)) ]; then
+		problem "this NVIDIA card ($card) is too old: the open driver needs a GTX 16, RTX 20 or newer"
+	elif [ $((card)) -ge $((0x2900)) ]; then
+		problem "this NVIDIA card ($card) is too new for Debian 13's driver (550)"
+	else
+		fine "NVIDIA card $card"
+	fi
+
+	secure=$(od -An -tu1 "$R"/sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | awk '{v = $NF} END {print v}')
+	if [ "$secure" = 1 ]; then
+		problem "Secure Boot is on: the driver would not load. Turn it off in the computer's firmware setup"
+	else
+		fine "Secure Boot is off"
+	fi
+
+	version=$(LC_ALL=C apt-cache policy nvidia-open-kernel-dkms 2>/dev/null | awk '/Candidate:/ {print $2}')
+	case $version in
+		""|"(none)") problem "apt cannot find the driver: enable Debian's contrib, non-free and non-free-firmware, then: sudo apt update" ;;
+		550.*) fine "driver $version is available" ;;
+		*) fine "driver $version is available (only 550 has been tried)" ;;
+	esac
+}
+
+warnings() {
+	cat <<'END'
+Read this first:
+  * Only tried on one computer: an RTX 2060 SUPER. A problem can leave you without a
+    desktop. Know how to reach a text console or log in over ssh, to remove it again.
+  * KNOWN PROBLEM: with this driver Firefox can freeze the whole computer, needing a
+    hard reset. Save your work before trying it.
+  * A later Debian update of the driver or the kernel may fail to build.
+END
+}
+
+# the display server needs kernel mode setting, and the card before it starts
+configure() {
+	echo "options nvidia-drm modeset=1 fbdev=1" > $modprobe
+	grep -q "^# vos-nvidia" $modules || printf '# vos-nvidia begin\nnvidia\nnvidia_modeset\nnvidia_uvm\nnvidia_drm\n# vos-nvidia end\n' >> $modules
+	update-initramfs -u
+}
+
+record() { list | comm -13 "$state/before" - > "$state/added"; }
+
+install_driver() {
+	check
+	[ -z "$blocked" ] || { echo "Not installing."; return 1; }
+	case $(driver) in
+		ours) echo "It is already installed. To start over, remove it first."; return 1 ;;
+		other) echo "An NVIDIA driver was already installed some other way. Not touching it."; return 1 ;;
+	esac
+	mkdir -p "$state" && list > "$state/before" || return 1
+	trap record EXIT
+	echo
+	echo "apt will now list what it installs. Building the driver is expected to fail the first time;"
+	echo "it is fixed and built again."
+	apt-get install "linux-headers-$(uname -r)" linux-headers-amd64 nvidia-open-kernel-dkms nvidia-driver firmware-nvidia-gsp
+	status=$?
+
+	# Debian's 550.163.01 does not build where pci_resize_resource() has one more argument, as in its 6.12.121
+	common=/usr/src/linux-headers-$(uname -r | sed 's/-amd64$/-common/')
+	for src in /usr/src/nvidia-current-open-550.*/nvidia/nv-pci.c; do
+		if [ -f "$src" ] && grep -q "int exclude_bars" "$common/include/linux/pci.h" 2>/dev/null &&
+			grep -q "NV_GPU_BAR1, requested_size);" "$src"; then
+			echo "Fixing the module source for this kernel, then building again..."
+			sed -i 's/pci_resize_resource(pci_dev, NV_GPU_BAR1, requested_size);/pci_resize_resource(pci_dev, NV_GPU_BAR1, requested_size, 0);/' "$src"
+			dpkg --configure -a
+			status=$?
+		fi
+	done
+	record
+
+	# (answered no to apt, or nothing could be installed)
+	if [ ! -s "$state/added" ]; then
+		rm -rf "$state"
+		echo "Nothing was changed."
+		return 1
+	fi
+	if [ $status != 0 ] || ! dkms status | grep -i nvidia | grep -F "$(uname -r)" | grep -q installed; then
+		echo "The driver was not installed properly. DO NOT RESTART: choose Remove first."
+		return 1
+	fi
+	configure || { echo "update-initramfs failed. DO NOT RESTART: choose Remove first."; return 1; }
+	echo "Installed. Restart the computer to use it."
+}
+
+remove_driver() {
+	[ "$(driver)" = ours ] || { echo "This tool did not install a driver here: nothing to remove."; return 1; }
+	[ -s "$state/added" ] || record
+	if [ -s "$state/added" ]; then
+		echo "apt will now list what it removes: what the installation added. Check the list."
+		apt-get purge $(cat "$state/added") || { echo "Nothing more was changed."; return 1; }
+	fi
+	rm -f $modprobe
+	sed -i '/^# vos-nvidia begin$/,/^# vos-nvidia end$/d' $modules
+	update-initramfs -u || { echo "update-initramfs failed: run it again before restarting."; return 1; }
+	rm -rf "$state"
+	echo "Removed. Restart the computer to go back to the standard driver (nouveau)."
+}
+
+as_root() { [ "$(id -u)" = 0 ] || { echo "Run me with sudo."; exit 1; }; }
+
+case ${1:-} in
+	check) check; echo "  driver installed by: $(driver)"; [ -z "$blocked" ] ;;
+	install) as_root; install_driver ;;
+	remove) as_root; remove_driver ;;
+	"")
+		echo "NVIDIA driver setup for Vitruvian"
+		echo
+		warnings
+		echo
+		echo "This computer:"
+		check
+		echo
+		case $(driver) in
+			ours)
+				printf 'The driver is installed. Type "remove" to remove it, or press Enter to close: '
+				read -r answer
+				[ "$answer" = remove ] && sudo "$self" remove ;;
+			other)
+				echo "An NVIDIA driver was already installed some other way, so there is nothing to do here." ;;
+			none)
+				if [ -z "$blocked" ]; then
+					printf 'Type "install" to install the driver, or press Enter to close: '
+					read -r answer
+					[ "$answer" = install ] && sudo "$self" install
+				else
+					echo "The driver cannot be installed here."
+				fi ;;
+		esac
+		echo
+		printf 'Press Enter to close this window. '
+		read -r answer ;;
+	*) echo "usage: vos-nvidia [check | install | remove]"; exit 2 ;;
+esac
