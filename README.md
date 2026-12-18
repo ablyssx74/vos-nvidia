@@ -13,14 +13,17 @@ graphics has been changed. Every file it adds is recorded, so Remove takes exact
 
 - **Only tried on one computer:** an RTX 2060 SUPER. A problem can leave you without a desktop. Know how to reach a text
   console or log in over ssh.
-- **Known problem: with this driver Firefox can freeze the whole computer**, needing a hard reset.
+- **Known problem on Debian's 550 driver: Firefox can freeze the whole computer**, needing a hard reset. With NVIDIA's
+  620.85.02 on kernel 7 it did not in testing (one computer).
+- **Do not choose "NVIDIA proprietary" in the Hardware preferences on kernel 7**: that installs Debian's 550 over this
+  driver. Use this tool.
 - Cards: GTX 16 and RTX 20 up to RTX 40. Older cards have no open modules; RTX 50 needs a newer driver than Debian 13 has.
 - Secure Boot must be off.
 - apt must have Debian's `contrib`, `non-free` and `non-free-firmware`.
 
 ## Use
 
-Install the package (Ablyss Package Manager, or `sudo apt install ./vos-nvidia_1.0-2_amd64.deb`), then open **NVIDIA
+Install the package (Ablyss Package Manager, or `sudo apt install ./vos-nvidia_2.0-3_amd64.deb`), then open **NVIDIA
 Driver Setup** (the package manager's Open button, or the Deskbar's Preferences menu). It shows what it found, asks you
 to type `install`, and asks for your password. Restart when it says so.
 
@@ -40,6 +43,7 @@ Remove the driver **before** uninstalling this package: uninstalling the package
 - Kernel 7 and newer: installs build tools (DKMS, compiler, headers), builds NVIDIA's 620.85.02 open modules, and puts
   NVIDIA's 64-bit libraries (OpenGL/EGL/Vulkan vendor parts, CUDA, video), the GSP firmware and `nvidia-smi` in the usual
   places. NVIDIA's copies of libGL, libEGL and the like are left out: Debian's are used. No X driver, no 32-bit set.
-  Tried only to the point where it builds; see the status below.
+  Tried on one computer (RTX 2060 SUPER, kernel 7.3.9): the modules, firmware, `nvidia-smi`, Vulkan, OpenGL and EGL,
+  Firefox, Wine programs and games, and video decoding work.
 - Turns on kernel mode setting and loads the modules early (`/etc/modprobe.d/vos-nvidia.conf`, initramfs).
 - Remembers in `/var/lib/vos-nvidia` which packages it added, and removes exactly those.
