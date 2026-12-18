@@ -1,7 +1,13 @@
 # NVIDIA driver setup for Vitruvian
 
-Installs Debian 13's NVIDIA driver (550, open kernel modules) on Vitruvian, or removes it again. Without it, Vitruvian
-uses nouveau, which works but is slow in 3D.
+Installs an NVIDIA driver with the open kernel modules on Vitruvian, or removes it again. Without it, Vitruvian uses
+nouveau, which works but is slow in 3D.
+
+Which driver depends on the kernel. On Debian's own 6.12 kernel it is Debian 13's 550. Debian's 550 cannot be built on
+kernel 7 (the kernel's interfaces changed), so there it is NVIDIA's **620.85.02**: the tool downloads NVIDIA's installer
+file (550 MB, from nvidia.com), checks it against a checksum made into the tool, **builds the kernel modules first**, and
+only when that worked installs the libraries and firmware and switches nouveau off. If any step fails, nothing about your
+graphics has been changed. Every file it adds is recorded, so Remove takes exactly those away.
 
 ## Before you start
 
@@ -29,7 +35,11 @@ Remove the driver **before** uninstalling this package: uninstalling the package
 
 ## What it changes
 
-- Installs `nvidia-open-kernel-dkms`, `nvidia-driver`, `firmware-nvidia-gsp` and kernel headers from Debian.
-- Debian's 550.163.01 does not build with its 6.12.121 kernel; one line of the module's source is corrected.
+- Debian kernel: installs `nvidia-open-kernel-dkms`, `nvidia-driver`, `firmware-nvidia-gsp` and kernel headers from Debian.
+  (Debian's 550.163.01 does not build with its 6.12.121 kernel; one line of the module's source is corrected.)
+- Kernel 7 and newer: installs build tools (DKMS, compiler, headers), builds NVIDIA's 620.85.02 open modules, and puts
+  NVIDIA's 64-bit libraries (OpenGL/EGL/Vulkan vendor parts, CUDA, video), the GSP firmware and `nvidia-smi` in the usual
+  places. NVIDIA's copies of libGL, libEGL and the like are left out: Debian's are used. No X driver, no 32-bit set.
+  Tried only to the point where it builds; see the status below.
 - Turns on kernel mode setting and loads the modules early (`/etc/modprobe.d/vos-nvidia.conf`, initramfs).
 - Remembers in `/var/lib/vos-nvidia` which packages it added, and removes exactly those.
